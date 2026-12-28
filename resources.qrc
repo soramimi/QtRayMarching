@@ -1,6 +1,10 @@
 <RCC>
     <qresource prefix="/">
-        <file>hoge.vert</file>
-        <file>hoge.frag</file>
+        <file>shaders/screen.vert</file>
+        <file>shaders/common.glsl</file>
+        <file>shaders/station.frag</file>
+        <file>shaders/infinity.frag</file>
+        <file>shaders/downsample.frag</file>
+        <file>shaders/compose.frag</file>
     </qresource>
 </RCC>
