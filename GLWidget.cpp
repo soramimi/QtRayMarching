@@ -5,24 +5,35 @@
 #include <QOpenGLContext>
 #include <algorithm>
 #include <cmath>
+#include <random>
+#include <vector>
 
 namespace {
-constexpr double duration = 72;
-constexpr double transition = 45;
+constexpr double duration = 120;
 
 QByteArray source(const char *path)
 {
 	QFile file(QString::fromLatin1(path));
 	if (!file.open(QIODevice::ReadOnly))
 		qFatal("Cannot read %s", path);
-	return file.readAll();
+	QByteArray result;
+	while (!file.atEnd()) {
+		QByteArray line = file.readLine();
+		if (line.startsWith("#include ")) {
+			QByteArray name = line.split('"').value(1);
+			result += source((":/shaders/" + name).constData());
+		} else {
+			result += line;
+		}
+	}
+	return result;
 }
 }
 
 GLWidget::GLWidget(QWidget *parent)
 	: QOpenGLWidget(parent)
 {
-	setWindowTitle(QStringLiteral("SINGULARITY  —  特異点"));
+	setWindowTitle(QStringLiteral("WILDERNESS  —  悠久の大地"));
 	resize(1280, 720);
 	timer_.setTimerType(Qt::PreciseTimer);
 	connect(&timer_, &QTimer::timeout, this, QOverload<>::of(&GLWidget::update));
@@ -42,8 +53,13 @@ void GLWidget::cleanup()
 	makeCurrent();
 	for (auto &level : levels_)
 		level.reset();
-	station_.reset();
-	infinity_.reset();
+	heights_.reset();
+	sky_.reset();
+	if (noise_)
+		glDeleteTextures(1, &noise_);
+	noise_ = 0;
+	clouds_.reset();
+	landscape_.reset();
 	downsample_.reset();
 	compose_.reset();
 	vao_.destroy();
@@ -55,7 +71,6 @@ void GLWidget::cleanup()
 std::unique_ptr<GLWidget::Program> GLWidget::load(const char *path)
 {
 	QByteArray frag = source(path);
-	frag.replace("#include \"common.glsl\"", source(":/shaders/common.glsl"));
 	auto program = std::make_unique<Program>();
 	if (!program->addShaderFromSourceCode(QOpenGLShader::Vertex, source(":/shaders/screen.vert"))
 		|| !program->addShaderFromSourceCode(QOpenGLShader::Fragment, frag)
@@ -68,17 +83,62 @@ void GLWidget::initializeGL()
 {
 	initializeOpenGLFunctions();
 	connect(context(), &QOpenGLContext::aboutToBeDestroyed, this, &GLWidget::cleanup);
-	station_ = load(":/shaders/station.frag");
-	infinity_ = load(":/shaders/infinity.frag");
+	auto terrain = load(":/shaders/terrain.frag");
+	clouds_ = load(":/shaders/clouds.frag");
+	landscape_ = load(":/shaders/landscape.frag");
 	downsample_ = load(":/shaders/downsample.frag");
 	compose_ = load(":/shaders/compose.frag");
+	// A periodic random field supplies filtered noise for rock, water and clouds.
+	std::mt19937 rng(479);
+	std::vector<GLubyte> pixels(256 * 256);
+	for (auto &v : pixels)
+		v = GLubyte(rng() >> 24);
+	glGenTextures(1, &noise_);
+	bindTexture(0, noise_);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 256, 256, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+	vao_.create();
+	vao_.bind();
+	heights_ = target(QSize(4096, 4096), GL_RG32F);
+	heights_->bind();
+	glViewport(0, 0, heights_->width(), heights_->height());
+	bindTexture(0, noise_);
+	terrain->bind();
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
+	terrain->release();
+	vao_.release();
+	landscape_->bind();
+	landscape_->setUniformValue("groundMap", 1);
+	landscape_->setUniformValue("cloudMap", 2);
+	landscape_->release();
 	compose_->bind();
 	const GLint units[] = { 0, 1, 2, 3, 4, 5 };
 	compose_->setUniformValueArray("layers", units, int(levels_.size()));
 	compose_->release();
-	vao_.create();
 	gpuTimer_.create();
 	clock_.start();
+}
+
+void GLWidget::bindTexture(int unit, GLuint texture)
+{
+	glActiveTexture(GL_TEXTURE0 + unit);
+	glBindTexture(GL_TEXTURE_2D, texture);
+}
+
+std::unique_ptr<QOpenGLFramebufferObject> GLWidget::target(QSize size, GLenum format)
+{
+	auto fbo = std::make_unique<QOpenGLFramebufferObject>(size, QOpenGLFramebufferObject::NoAttachment, GL_TEXTURE_2D, format);
+	if (!fbo->isValid())
+		qFatal("Cannot create framebuffer");
+	bindTexture(0, fbo->texture());
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	return fbo;
 }
 
 void GLWidget::resizeTargets(QSize size)
@@ -87,14 +147,7 @@ void GLWidget::resizeTargets(QSize size)
 		return;
 
 	for (auto &level : levels_) {
-		level = std::make_unique<QOpenGLFramebufferObject>(size, QOpenGLFramebufferObject::NoAttachment, GL_TEXTURE_2D, GL_RGBA16F);
-		if (!level->isValid())
-			qFatal("Cannot create HDR framebuffer");
-		glBindTexture(GL_TEXTURE_2D, level->texture());
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		level = target(size);
 		size = (size / 2).expandedTo(QSize(1, 1));
 	}
 }
@@ -122,21 +175,35 @@ void GLWidget::paintGL()
 		return;
 	adjustScale();
 	QSize render = output;
-	if (render.width() > 1920 || render.height() > 1080)
+	if (!quality_ && (render.width() > 1920 || render.height() > 1080))
 		render.scale(1920, 1080, Qt::KeepAspectRatio);
-	resizeTargets((render * scale_).expandedTo(QSize(1, 1)));
+	resizeTargets((render * (quality_ ? 1.0 : scale_)).expandedTo(QSize(1, 1)));
 
-	const bool measure = gpuTimer_.isCreated() && !pending_ && timer_.isActive();
+	const int skySize = quality_ ? 1280 : 768;
+	if (!sky_ || sky_->width() != skySize)
+		sky_ = target(QSize(skySize, skySize));
+
+	const bool measure = !quality_ && gpuTimer_.isCreated() && !pending_ && timer_.isActive();
 	if (measure)
 		gpuTimer_.begin();
 	vao_.bind();
 	const double t = playhead();
-	Program &scene = t < transition ? *station_ : *infinity_;
+	// The hemispherical cloud map is shared by the sky and its reflection.
+	bindTexture(0, noise_);
+	sky_->bind();
+	glViewport(0, 0, sky_->width(), sky_->height());
+	clouds_->bind();
+	clouds_->setUniformValue("time", float(t));
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+
 	levels_[0]->bind();
 	glViewport(0, 0, levels_[0]->width(), levels_[0]->height());
-	scene.bind();
-	scene.setUniformValue("time", float(t));
-	scene.setUniformValue("resolution", QVector2D(levels_[0]->width(), levels_[0]->height()));
+	bindTexture(1, heights_->texture());
+	bindTexture(2, sky_->texture());
+	landscape_->bind();
+	landscape_->setUniformValue("time", float(t));
+	landscape_->setUniformValue("quality", int(quality_));
+	landscape_->setUniformValue("resolution", QVector2D(levels_[0]->width(), levels_[0]->height()));
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 
 	downsample_->bind();
@@ -152,9 +219,9 @@ void GLWidget::paintGL()
 	glViewport(0, 0, output.width(), output.height());
 	compose_->bind();
 	compose_->setUniformValue("time", float(t));
+	compose_->setUniformValue("resolution", QVector2D(output.width(), output.height()));
 	for (size_t i = 0; i < levels_.size(); ++i) {
-		glActiveTexture(GL_TEXTURE0 + i);
-		glBindTexture(GL_TEXTURE_2D, levels_[i]->texture());
+		bindTexture(int(i), levels_[i]->texture());
 	}
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glActiveTexture(GL_TEXTURE0);
@@ -201,13 +268,23 @@ void GLWidget::keyPressEvent(QKeyEvent *event)
 		seek(0);
 		break;
 	case Qt::Key_2:
-		seek(16);
+		seek(20);
 		break;
 	case Qt::Key_3:
-		seek(32);
+		seek(45);
 		break;
 	case Qt::Key_4:
-		seek(transition);
+		seek(75);
+		break;
+	case Qt::Key_5:
+		seek(100);
+		break;
+	case Qt::Key_Q:
+		if (!event->isAutoRepeat()) {
+			quality_ = !quality_;
+			setWindowTitle(quality_ ? QStringLiteral("WILDERNESS  —  悠久の大地  [HQ]") : QStringLiteral("WILDERNESS  —  悠久の大地"));
+			update();
+		}
 		break;
 	case Qt::Key_F11:
 		if (!event->isAutoRepeat()) {

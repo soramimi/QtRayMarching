@@ -26,13 +26,18 @@ private:
 	using Program = QOpenGLShaderProgram;
 	void cleanup();
 	std::unique_ptr<Program> load(const char *path);
+	std::unique_ptr<QOpenGLFramebufferObject> target(QSize size, GLenum format = GL_RGBA16F);
+	void bindTexture(int unit, GLuint texture);
 	void resizeTargets(QSize size);
 	void adjustScale();
 	double playhead() const;
 	void seek(double seconds);
 
-	std::unique_ptr<Program> station_, infinity_, downsample_, compose_;
+	std::unique_ptr<Program> clouds_, landscape_, downsample_, compose_;
 	QOpenGLVertexArrayObject vao_;
+	std::unique_ptr<QOpenGLFramebufferObject> heights_, sky_;
+	GLuint noise_ = 0;
+	bool quality_ = false;
 	std::array<std::unique_ptr<QOpenGLFramebufferObject>, 6> levels_;
 	QOpenGLTimerQuery gpuTimer_;
 	bool pending_ = false;

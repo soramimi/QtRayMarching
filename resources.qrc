@@ -2,8 +2,15 @@
     <qresource prefix="/">
         <file>shaders/screen.vert</file>
         <file>shaders/common.glsl</file>
-        <file>shaders/station.frag</file>
-        <file>shaders/infinity.frag</file>
+        <file>shaders/noise.glsl</file>
+        <file>shaders/terrain.frag</file>
+        <file>shaders/atmosphere.glsl</file>
+        <file>shaders/clouds.frag</file>
+        <file>shaders/camera.glsl</file>
+        <file>shaders/vegetation.glsl</file>
+        <file>shaders/lighting.glsl</file>
+        <file>shaders/water.glsl</file>
+        <file>shaders/landscape.frag</file>
         <file>shaders/downsample.frag</file>
         <file>shaders/compose.frag</file>
     </qresource>
